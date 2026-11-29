@@ -41,6 +41,9 @@ public sealed class ChungTuController(RepairDbContext db) : ControllerBase
             .FirstOrDefaultAsync(x => x.Id == req.PhieuNhapId);
         if (receipt == null || receipt.TrangThai != "DA_NHAP_KHO")
             return Conflict(ApiResponse<object>.ErrorResponse("Phiếu nhập chưa xác nhận hoặc không tồn tại."));
+        if (string.IsNullOrWhiteSpace(receipt.NhaCungCap.MaSoThue))
+            return Conflict(ApiResponse<object>.ErrorResponse(
+                "Cần ghi mã số thuế của nhà cung cấp trong danh mục trước khi đối chiếu hóa đơn."));
         if (await db.HoaDonDauVaos.AnyAsync(x => x.PhieuNhapId == req.PhieuNhapId))
             return Conflict(ApiResponse<object>.ErrorResponse("Phiếu nhập đã có hóa đơn đầu vào."));
         if (await db.HoaDonDauVaos.AsNoTracking().AnyAsync(x =>
@@ -54,8 +57,7 @@ public sealed class ChungTuController(RepairDbContext db) : ControllerBase
             return BadRequest(ApiResponse<object>.ErrorResponse("Tổng tiền vượt giới hạn."));
         var stockValue = receipt.ChiTietNhapKhos.Sum(x => x.SoLuongNhap * x.DonGiaNhap);
         var delta = req.TienHang - stockValue;
-        var taxMismatch = !string.IsNullOrWhiteSpace(receipt.NhaCungCap.MaSoThue)
-            && !string.Equals(receipt.NhaCungCap.MaSoThue.Trim(), req.MaSoThueNcc.Trim(),
+        var taxMismatch = !string.Equals(receipt.NhaCungCap.MaSoThue.Trim(), req.MaSoThueNcc.Trim(),
                 StringComparison.OrdinalIgnoreCase);
         var status = delta == 0 && !taxMismatch ? "KHOP" : "CHENH_LECH";
         if (status == "CHENH_LECH" && string.IsNullOrWhiteSpace(req.GhiChu))
@@ -161,15 +163,41 @@ public sealed class ChungTuController(RepairDbContext db) : ControllerBase
 
     [HttpGet("doi-soat")]
     [Authorize(Roles = Roles.Admin)]
-    public async Task<IActionResult> DoiSoat()
+    public async Task<IActionResult> DoiSoat([FromQuery] int phieuNhapPage = 1,
+        [FromQuery] int hoaDonRaPage = 1, [FromQuery] int bangCongPage = 1,
+        [FromQuery] int pageSize = 10)
     {
-        var input = await db.PhieuNhaps.AsNoTracking()
-            .Where(x => x.TrangThai == "DA_NHAP_KHO")
+        if (phieuNhapPage is < 1 or > 1_000_000 || hoaDonRaPage is < 1 or > 1_000_000
+            || bangCongPage is < 1 or > 1_000_000 || pageSize is < 1 or > 100)
+            return BadRequest(ApiResponse<object>.ErrorResponse("Trang hoặc kích thước trang không hợp lệ."));
+
+        var inputQuery = db.PhieuNhaps.AsNoTracking()
+            .Where(x => x.TrangThai == "DA_NHAP_KHO");
+        var outputQuery = db.HoaDons.AsNoTracking().Where(x => x.TrangThai != "HUY");
+        var workQuery = db.CongViecSuaChuas.AsNoTracking()
+            .Where(x => x.CongDeXuat != null || x.CongDuyet != null);
+
+        var inputTotal = await inputQuery.CountAsync();
+        var outputTotal = await outputQuery.CountAsync();
+        var workTotal = await workQuery.CountAsync();
+        var missingInput = await inputQuery.CountAsync(x =>
+            !db.HoaDonDauVaos.Any(h => h.PhieuNhapId == x.Id));
+        var mismatchedInput = await db.HoaDonDauVaos.AsNoTracking()
+            .CountAsync(x => x.TrangThai == "CHENH_LECH");
+        var missingOutput = await outputQuery.CountAsync(x =>
+            !db.HoaDonDienTus.Any(h => h.HoaDonId == x.Id));
+        var proposedPay = await workQuery.CountAsync(x =>
+            x.CongDeXuat != null && x.CongDuyet == null);
+        var unpaidPay = await workQuery.CountAsync(x =>
+            x.CongDuyet != null && x.ChiTraLuc == null);
+
+        var input = await inputQuery
             .Select(x => new { x.Id, x.MaPn, x.NgayNhap,
                 HoaDon = db.HoaDonDauVaos.Where(h => h.PhieuNhapId == x.Id)
                     .Select(h => new { h.SoHoaDon, h.TrangThai, h.ChenhLech }).FirstOrDefault() })
-            .OrderByDescending(x => x.NgayNhap).Take(300).ToListAsync();
-        var output = await db.HoaDons.AsNoTracking().Where(x => x.TrangThai != "HUY")
+            .OrderByDescending(x => x.NgayNhap).ThenByDescending(x => x.Id)
+            .Skip((phieuNhapPage - 1) * pageSize).Take(pageSize).ToListAsync();
+        var output = await outputQuery
             .Select(x => new { x.Id, x.PhieuId, x.MaHd, x.TongThanhToan,
                 DaThu = db.GiaoDichThanhToans.Where(p => p.PhieuId == x.PhieuId)
                     .Sum(p => (decimal?)(p.Loai == "THU" ? p.SoTien : -p.SoTien)) ?? 0m,
@@ -178,12 +206,24 @@ public sealed class ChungTuController(RepairDbContext db) : ControllerBase
                         DieuChinh = db.DieuChinhHoaDons.Where(a => a.HoaDonDienTuId == h.Id)
                             .Sum(a => (decimal?)a.ChenhLechTien) ?? 0m
                     }).FirstOrDefault() })
-            .OrderByDescending(x => x.Id).Take(300).ToListAsync();
-        var payroll = await db.CongViecSuaChuas.AsNoTracking()
-            .Where(x => x.CongDuyet != null && x.ChiTraLuc == null)
-            .Select(x => new { x.Id, x.PhieuId, x.KyThuatVienId, x.CongDuyet })
-            .Take(300).ToListAsync();
+            .OrderByDescending(x => x.Id)
+            .Skip((hoaDonRaPage - 1) * pageSize).Take(pageSize).ToListAsync();
+        var payroll = await workQuery
+            .OrderBy(x => x.CongDuyet != null && x.ChiTraLuc != null ? 1 : 0)
+            .ThenByDescending(x => x.Id)
+            .Skip((bangCongPage - 1) * pageSize).Take(pageSize)
+            .Select(x => new { x.Id, x.PhieuId, x.KyThuatVienId, x.MoTa,
+                x.CongDeXuat, x.CongDuyet, x.ChiTraLuc, x.MaThamChieuChiTra })
+            .ToListAsync();
         return Ok(ApiResponse<object>.SuccessResponse(new {
+            TongHop = new { PhieuNhapThieuHoaDon = missingInput,
+                HoaDonDauVaoLech = mismatchedInput,
+                HoaDonRaThieuChungTu = missingOutput,
+                CongChoDuyet = proposedPay, CongDaDuyetChuaChi = unpaidPay },
+            TongSo = new { PhieuNhap = inputTotal, HoaDonRa = outputTotal,
+                BangCong = workTotal },
+            Trang = new { PhieuNhap = phieuNhapPage, HoaDonRa = hoaDonRaPage,
+                BangCong = bangCongPage, PageSize = pageSize },
             PhieuNhap = input, HoaDonRa = output.Select(x => new {
                 x.Id, x.PhieuId, x.MaHd, x.TongThanhToan, x.DaThu,
                 ConNo = x.TongThanhToan - x.DaThu, x.ChungTu,
@@ -191,7 +231,7 @@ public sealed class ChungTuController(RepairDbContext db) : ControllerBase
                     : x.ChungTu.TongTien + x.ChungTu.DieuChinh,
                 ChenhLechChungTu = x.ChungTu == null ? (decimal?)null
                     : x.ChungTu.TongTien + x.ChungTu.DieuChinh - x.TongThanhToan
-            }), CongChoChi = payroll
+            }), BangCong = payroll
         }));
     }
 }

@@ -1,3 +1,4 @@
+using System.Data;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -43,14 +44,25 @@ public class PhieuNhapService : IPhieuNhapService
         var lkIds = dto.ChiTiet.Select(c => c.LinhKienId).ToList();
         var lkHopLe = await _context.LinhKiens
             .Where(l => lkIds.Contains(l.Id) && l.DeletedAt == null)
-            .Select(l => l.Id)
+            .Select(l => new { l.Id, l.TheoDoiSerial })
             .ToListAsync();
-        var lkThieu = lkIds.Except(lkHopLe).ToList();
+        var lkThieu = lkIds.Except(lkHopLe.Select(l => l.Id)).ToList();
         if (lkThieu.Count > 0)
             throw new ArgumentException($"Linh kiện không tồn tại hoặc đã bị xoá: {string.Join(", ", lkThieu)}.");
 
         // Serial (nếu có): chuẩn hoá, kiểm tra khớp số lượng, không trùng trong phiếu và trong hệ thống
         var serialTheoLk = ChuanHoaSerial(dto.ChiTiet);
+        foreach (var line in dto.ChiTiet)
+        {
+            var policy = lkHopLe.First(l => l.Id == line.LinhKienId).TheoDoiSerial;
+            var hasSerial = serialTheoLk.ContainsKey(line.LinhKienId);
+            if (policy == null)
+                throw new ArgumentException($"Linh kiện {line.LinhKienId} chưa có chính sách serial.");
+            if (policy == true && !hasSerial)
+                throw new ArgumentException($"Linh kiện {line.LinhKienId} cần đúng {line.SoLuongNhap} serial.");
+            if (policy == false && hasSerial)
+                throw new ArgumentException($"Linh kiện {line.LinhKienId} quản lý theo số lượng, không được nhập serial.");
+        }
         var serialDaCo = await TimSerialTrungAsync(serialTheoLk.Values.SelectMany(x => x));
         if (serialDaCo.Count > 0)
             throw new ArgumentException($"Serial đã tồn tại trong hệ thống: {string.Join(", ", serialDaCo)}.");
@@ -99,7 +111,7 @@ public class PhieuNhapService : IPhieuNhapService
         }
 
         // Lưu phiếu và (nếu cần) nhập kho trong một transaction: lỗi ở bước nào cũng rollback.
-        await using var tx = await _context.Database.BeginTransactionAsync();
+        await using var tx = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         try
         {
             _context.PhieuNhaps.Add(phieu);
@@ -135,7 +147,7 @@ public class PhieuNhapService : IPhieuNhapService
     {
         var nhanVienId = await GetNhanVienIdAsync(taiKhoanId);
 
-        await using var tx = await _context.Database.BeginTransactionAsync();
+        await using var tx = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         try
         {
             await ChayXacNhanAsync(id, nhanVienId);
@@ -291,11 +303,56 @@ public class PhieuNhapService : IPhieuNhapService
     /// <summary>Gọi stored procedure đã có sẵn trong DB: khoá phiếu, cộng tồn kho, ghi bien_dong_kho, đổi trạng thái.</summary>
     private async Task ChayXacNhanAsync(long phieuNhapId, long nhanVienId)
     {
+        await KiemTraSerialTruocXacNhanAsync(phieuNhapId);
         await _context.Database.ExecuteSqlInterpolatedAsync(
             $"EXEC dbo.usp_xac_nhan_nhap_kho @phieu_nhap_id = {phieuNhapId}, @nhan_vien_id = {nhanVienId}");
 
         // Cộng tồn xong thì sinh các dòng serial (cùng transaction với bước trên)
         await TaoSerialTuPhieuAsync(phieuNhapId);
+    }
+
+    private async Task KiemTraSerialTruocXacNhanAsync(long phieuNhapId)
+    {
+        var lines = await _context.ChiTietNhapKhos.AsNoTracking()
+            .Where(x => x.PhieuNhapId == phieuNhapId)
+            .Select(x => new { x.LinhKienId, x.SoLuongNhap, x.DanhSachSerial,
+                x.LinhKien.TheoDoiSerial })
+            .ToListAsync();
+        if (lines.Count == 0)
+        {
+            if (!await _context.PhieuNhaps.AsNoTracking().AnyAsync(x => x.Id == phieuNhapId))
+                throw new KeyNotFoundException($"Không tìm thấy phiếu nhập id={phieuNhapId}.");
+            throw new InvalidOperationException("Phiếu nhập không có dòng linh kiện để xác nhận.");
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var line in lines)
+        {
+            List<string> serials;
+            try { serials = line.DanhSachSerial == null
+                ? [] : JsonSerializer.Deserialize<List<string>>(line.DanhSachSerial) ?? []; }
+            catch (JsonException)
+            {
+                throw new InvalidOperationException(
+                    $"Linh kiện {line.LinhKienId}: danh sách serial đã lưu không hợp lệ.");
+            }
+            if (line.TheoDoiSerial == null
+                || (line.TheoDoiSerial == true && serials.Count != line.SoLuongNhap)
+                || (line.TheoDoiSerial == false && serials.Count != 0))
+                throw new InvalidOperationException(
+                    $"Linh kiện {line.LinhKienId}: danh sách serial không khớp chính sách hiện hành.");
+            foreach (var serial in serials)
+            {
+                if (string.IsNullOrWhiteSpace(serial) || serial.Length > 150
+                    || serial != serial.Trim().ToUpperInvariant() || !seen.Add(serial))
+                    throw new InvalidOperationException(
+                        $"Linh kiện {line.LinhKienId}: serial trống, trùng hoặc chưa chuẩn hóa.");
+            }
+        }
+        var duplicates = await TimSerialTrungAsync(seen);
+        if (duplicates.Count > 0)
+            throw new InvalidOperationException(
+                $"Serial đã tồn tại trong hệ thống: {string.Join(", ", duplicates)}.");
     }
 
     // ── Serial ─────────────────────────────────────────────────────────────
