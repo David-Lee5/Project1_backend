@@ -16,6 +16,16 @@ script trên máy của họ. Không gửi file `.bak` lên Git.
 
 - Lễ tân/Admin gọi `POST /api/v3/cong-viec-sua-chua` để giao từng việc theo phiếu,
   thợ phụ trách và mã hồ sơ bảo hành nếu có.
+- Với ca một thợ trên phiếu mới, sau khi báo giá mới nhất được khách duyệt,
+  KTV chính bấm **Bắt đầu sửa**. API chuyển `TIEP_NHAN → DANG_SUA` tự tạo và
+  bắt đầu một công việc mặc định nếu chưa có việc; nếu đã có đúng một việc chờ
+  thuộc KTV chính thì bắt đầu việc đó. Thao tác ghi lịch sử trạng thái, người
+  làm, số báo giá và thời điểm bắt đầu trong cùng giao dịch.
+- KTV chính có thể gọi `POST /api/v3/cong-viec-sua-chua` với `kyThuatVienId=0`
+  để ghi thêm việc của mình khi phiếu đang sửa và báo giá mới nhất đã duyệt.
+  API không cho KTV tự giao việc cho thợ khác; Lễ tân/Admin điều phối ca nhiều thợ.
+  KTV chính xem toàn bộ việc của phiếu, nhưng chỉ thao tác và xem tiền công của
+  mình. Hạng mục ngoài phạm vi hoặc giá đã duyệt cần báo lại cho khách trước khi làm.
 - KTV được giao gọi `POST /api/v3/cong-viec-sua-chua/{id}/bat-dau` khi phiếu ở `DANG_SUA`;
   thời điểm bắt đầu được lưu. Khi xong, gọi `/{id}/hoan-thanh` với `ketQua` và
   `chiTietXuatKhoIds` thuộc cùng phiếu. Mỗi dòng xuất kho chỉ được gắn vào một việc.

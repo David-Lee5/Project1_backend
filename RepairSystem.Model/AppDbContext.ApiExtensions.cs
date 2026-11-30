@@ -22,6 +22,10 @@ public partial class AppDbContext
             entity.Property(x => x.ApDungKiemSoatTiepNhan).HasColumnName("ap_dung_kiem_soat_tiep_nhan");
             entity.Property(x => x.ChecklistTiepNhanJson).HasColumnName("checklist_tiep_nhan_json");
         });
+        modelBuilder.Entity<LinhKien>(entity =>
+        {
+            entity.Property(x => x.TheoDoiSerial).HasColumnName("theo_doi_serial");
+        });
         modelBuilder.Entity<MaLienKetKhachHang>(entity =>
         {
             entity.ToTable("ma_lien_ket_khach_hang");

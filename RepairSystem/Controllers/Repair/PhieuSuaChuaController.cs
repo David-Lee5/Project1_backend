@@ -155,7 +155,7 @@ public class PhieuSuaChuaController : ControllerBase
 
         dto.BaoGiaMoiNhatTrangThai = await _v3Context.BaoGia.AsNoTracking()
             .Where(x => x.PhieuId == id)
-            .OrderByDescending(x => x.PhienBan)
+            .OrderByDescending(x => x.PhienBan).ThenByDescending(x => x.Id)
             .Select(x => x.TrangThai)
             .FirstOrDefaultAsync();
         if (User.IsInRole(Roles.KyThuatVien))
@@ -604,6 +604,7 @@ public class PhieuSuaChuaController : ControllerBase
         if (dich != Huy && phieu.KyThuatVienId == null)
             return BadRequest(ApiResponse<object>.ErrorResponse("Phiếu chưa có kỹ thuật viên phụ trách."));
 
+        long? approvedQuoteId = null;
         if (phieu.TrangThai == TiepNhan && dich == DangSua)
         {
             if (phieu.KtvNhanId != phieu.KyThuatVienId || phieu.KtvNhanLuc == null)
@@ -612,10 +613,13 @@ public class PhieuSuaChuaController : ControllerBase
                 return Conflict(ApiResponse<object>.ErrorResponse("KTV chưa ghi kết quả kiểm tra ban đầu."));
             await using var quoteCheck = _context.Database.GetDbConnection().CreateCommand();
             quoteCheck.Transaction = tx.GetDbTransaction();
-            quoteCheck.CommandText = "SELECT TOP (1) trang_thai FROM dbo.bao_gia WHERE phieu_id=@id ORDER BY phien_ban DESC, id DESC";
+            quoteCheck.CommandText = "SELECT TOP (1) id, trang_thai FROM dbo.bao_gia WHERE phieu_id=@id ORDER BY phien_ban DESC, id DESC";
             quoteCheck.Parameters.Add(new SqlParameter("@id", id));
-            var quoteStatus = (string?)await quoteCheck.ExecuteScalarAsync();
-            if (quoteStatus != "DA_DUYET")
+            await using var quote = await quoteCheck.ExecuteReaderAsync();
+            var quoteApproved = await quote.ReadAsync() && quote.GetString(1) == "DA_DUYET";
+            if (quoteApproved) approvedQuoteId = quote.GetInt64(0);
+            await quote.CloseAsync();
+            if (!quoteApproved)
                 return Conflict(ApiResponse<object>.ErrorResponse(
                     "Chưa thể bắt đầu sửa: báo giá mới nhất chưa được khách đồng ý."));
         }
@@ -624,9 +628,20 @@ public class PhieuSuaChuaController : ControllerBase
         {
             await using var workCheck = _context.Database.GetDbConnection().CreateCommand();
             workCheck.Transaction = tx.GetDbTransaction();
-            workCheck.CommandText = "SELECT COUNT_BIG(*) FROM dbo.cong_viec_sua_chua WHERE phieu_id=@id AND trang_thai IN ('CHO_LAM','DANG_LAM')";
+            workCheck.CommandText = @"SELECT
+                COUNT_BIG(CASE WHEN trang_thai='HOAN_THANH' THEN 1 END),
+                COUNT_BIG(CASE WHEN trang_thai IN ('CHO_LAM','DANG_LAM') THEN 1 END)
+                FROM dbo.cong_viec_sua_chua WHERE phieu_id=@id";
             workCheck.Parameters.Add(new SqlParameter("@id", id));
-            if ((long)(await workCheck.ExecuteScalarAsync() ?? 0L) > 0)
+            await using var workCounts = await workCheck.ExecuteReaderAsync();
+            await workCounts.ReadAsync();
+            var completedWork = workCounts.GetInt64(0);
+            var pendingWork = workCounts.GetInt64(1);
+            await workCounts.CloseAsync();
+            if (phieu.ApDungKiemSoatTiepNhan && completedWork == 0)
+                return Conflict(ApiResponse<object>.ErrorResponse(
+                    "Phiếu mới cần ít nhất một công việc được giao thợ và hoàn thành trước khi kết thúc sửa chữa."));
+            if (pendingWork > 0)
                 return Conflict(ApiResponse<object>.ErrorResponse(
                     "Còn công việc được phân công chưa hoàn thành; cần kết thúc từng công việc trước."));
         }
@@ -681,18 +696,79 @@ public class PhieuSuaChuaController : ControllerBase
             GhiChu = NullIfBlank(dto.GhiChu)
         });
 
+        var workCreated = false;
+        var workStarted = false;
         try
         {
             await _context.SaveChangesAsync();
+            if (cu == TiepNhan && dich == DangSua && _v3RequireHandover
+                && phieu.ApDungKiemSoatTiepNhan)
+            {
+                (workCreated, workStarted) = await GhiCongViecKhiBatDauAsync(
+                    id, phieu.KyThuatVienId!.Value, nhanVienId.Value,
+                    approvedQuoteId!.Value, bayGio, tx);
+            }
             await tx.CommitAsync();
         }
         catch (DbUpdateException)
         {
             return Conflict(ApiResponse<object>.ErrorResponse("Không thể cập nhật trạng thái do vi phạm ràng buộc dữ liệu."));
         }
+        catch (SqlException)
+        {
+            return Conflict(ApiResponse<object>.ErrorResponse(
+                "Không thể ghi công việc khi bắt đầu sửa. Vui lòng tải lại phiếu để kiểm tra trạng thái."));
+        }
 
         return Ok(ApiResponse<object>.SuccessResponse(
-            new { phieu.Id, phieu.MaPhieu, phieu.TrangThai }, "Đã cập nhật trạng thái phiếu."));
+            new { phieu.Id, phieu.MaPhieu, phieu.TrangThai,
+                CongViecTuDong = workCreated, CongViecDaBatDau = workStarted },
+            "Đã cập nhật trạng thái phiếu."));
+    }
+
+    private async Task<(bool Created, bool Started)> GhiCongViecKhiBatDauAsync(
+        long phieuId, long kyThuatVienId, long actorId, long baoGiaId,
+        DateTime startedAt, IDbContextTransaction tx)
+    {
+        await using var check = _context.Database.GetDbConnection().CreateCommand();
+        check.Transaction = tx.GetDbTransaction();
+        check.CommandText = "SELECT COUNT_BIG(*) FROM dbo.cong_viec_sua_chua WHERE phieu_id=@id AND trang_thai<>'HUY'";
+        check.Parameters.Add(new SqlParameter("@id", phieuId));
+        var count = (long)(await check.ExecuteScalarAsync() ?? 0L);
+        var startedByTechnician = actorId == kyThuatVienId;
+        if (count == 0)
+        {
+            await using var insert = _context.Database.GetDbConnection().CreateCommand();
+            insert.Transaction = tx.GetDbTransaction();
+            insert.CommandText = @"INSERT dbo.cong_viec_sua_chua
+                (phieu_id, phieu_bao_hanh_id, mo_ta, ky_thuat_vien_id,
+                 trang_thai, tao_boi_id, tao_luc, bat_dau_luc)
+                VALUES (@id,
+                    (SELECT TOP (1) id FROM dbo.phieu_bao_hanh
+                     WHERE phieu_sua_bao_hanh_id=@id AND trang_thai NOT IN ('TU_CHOI','DA_TRA')
+                     ORDER BY id DESC),
+                    @description, @technician, @status, @actor, @now,
+                    CASE WHEN @status='DANG_LAM' THEN @now ELSE NULL END)";
+            insert.Parameters.Add(new SqlParameter("@id", phieuId));
+            insert.Parameters.Add(new SqlParameter("@description", $"Tự tạo khi bắt đầu sửa · Báo giá #{baoGiaId}"));
+            insert.Parameters.Add(new SqlParameter("@technician", kyThuatVienId));
+            insert.Parameters.Add(new SqlParameter("@status", startedByTechnician ? "DANG_LAM" : "CHO_LAM"));
+            insert.Parameters.Add(new SqlParameter("@actor", actorId));
+            insert.Parameters.Add(new SqlParameter("@now", startedAt));
+            await insert.ExecuteNonQueryAsync();
+            return (true, startedByTechnician);
+        }
+        if (count != 1 || !startedByTechnician) return (false, false);
+
+        await using var start = _context.Database.GetDbConnection().CreateCommand();
+        start.Transaction = tx.GetDbTransaction();
+        start.CommandText = @"UPDATE dbo.cong_viec_sua_chua
+            SET trang_thai='DANG_LAM', bat_dau_luc=@now
+            WHERE phieu_id=@id AND ky_thuat_vien_id=@technician AND trang_thai='CHO_LAM'";
+        start.Parameters.Add(new SqlParameter("@id", phieuId));
+        start.Parameters.Add(new SqlParameter("@technician", kyThuatVienId));
+        start.Parameters.Add(new SqlParameter("@now", startedAt));
+        return (false, await start.ExecuteNonQueryAsync() == 1);
     }
 
     // ── Xuất kho cho phiếu ─────────────────────────────────────────

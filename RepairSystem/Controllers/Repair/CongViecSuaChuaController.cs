@@ -22,28 +22,43 @@ public sealed class CongViecSuaChuaController(RepairDbContext db) : ControllerBa
         var q = db.CongViecSuaChuas.AsNoTracking().Include(x => x.VatTu).AsQueryable();
         if (phieuId.HasValue) q = q.Where(x => x.PhieuId == phieuId);
         if (phieuBaoHanhId.HasValue) q = q.Where(x => x.PhieuBaoHanhId == phieuBaoHanhId);
-        if (User.IsInRole(Roles.KyThuatVien)) q = q.Where(x => x.KyThuatVienId == actor);
+        if (User.IsInRole(Roles.KyThuatVien) && !User.IsInRole(Roles.Admin)
+            && !User.IsInRole(Roles.LeTan))
+            q = q.Where(x => x.KyThuatVienId == actor || db.PhieuSuaChuas.Any(p =>
+                p.Id == x.PhieuId && p.KyThuatVienId == actor));
         var rows = await q.OrderByDescending(x => x.TaoLuc).Take(300).ToListAsync();
-        var showPay = User.IsInRole(Roles.Admin) || User.IsInRole(Roles.KyThuatVien);
-        return Ok(ApiResponse<object>.SuccessResponse(rows.Select(x => new {
+        var employeeIds = rows.SelectMany(x => new[] { x.KyThuatVienId, x.TaoBoiId }).Distinct().ToArray();
+        var employeeNames = await db.NhanViens.AsNoTracking().Where(x => employeeIds.Contains(x.Id))
+            .Select(x => new { x.Id, x.HoTen }).ToDictionaryAsync(x => x.Id, x => x.HoTen);
+        var showAllPay = User.IsInRole(Roles.Admin);
+        var showOwnPay = User.IsInRole(Roles.KyThuatVien);
+        return Ok(ApiResponse<object>.SuccessResponse(rows.Select(x => {
+            var canSeePay = showAllPay || (showOwnPay && x.KyThuatVienId == actor);
+            return new {
             x.Id, x.PhieuId, x.PhieuBaoHanhId, x.MoTa, x.KyThuatVienId,
+            TenKyThuatVien = employeeNames.GetValueOrDefault(x.KyThuatVienId),
+            TenNguoiGhi = employeeNames.GetValueOrDefault(x.TaoBoiId),
+            LaCuaToi = x.KyThuatVienId == actor,
             x.TrangThai, x.TaoBoiId, x.TaoLuc, x.BatDauLuc, x.HoanThanhLuc,
             x.KetQua, VatTu = x.VatTu.Select(v => v.ChiTietXuatKhoId),
-            CongDeXuat = showPay ? x.CongDeXuat : null,
-            CongDuyet = showPay ? x.CongDuyet : null,
-            CongDuyetBoiId = showPay ? x.CongDuyetBoiId : null,
-            CongDuyetLuc = showPay ? x.CongDuyetLuc : null,
-            LyDoDuyetCong = showPay ? x.LyDoDuyetCong : null,
-            ChiTraLuc = showPay ? x.ChiTraLuc : null,
-            MaThamChieuChiTra = showPay ? x.MaThamChieuChiTra : null
+            CongDeXuat = canSeePay ? x.CongDeXuat : null,
+            CongDuyet = canSeePay ? x.CongDuyet : null,
+            CongDuyetBoiId = canSeePay ? x.CongDuyetBoiId : null,
+            CongDuyetLuc = canSeePay ? x.CongDuyetLuc : null,
+            LyDoDuyetCong = canSeePay ? x.LyDoDuyetCong : null,
+            ChiTraLuc = canSeePay ? x.ChiTraLuc : null,
+            MaThamChieuChiTra = canSeePay ? x.MaThamChieuChiTra : null
+            };
         })));
     }
 
     [HttpPost]
-    [Authorize(Roles = Roles.Admin + "," + Roles.LeTan)]
+    [Authorize(Roles = Roles.Admin + "," + Roles.LeTan + "," + Roles.KyThuatVien)]
     public async Task<IActionResult> Tao([FromBody] TaoCongViecRequest req)
     {
-        if (req.PhieuId <= 0 || req.KyThuatVienId <= 0
+        var selfCreate = User.IsInRole(Roles.KyThuatVien)
+            && !User.IsInRole(Roles.Admin) && !User.IsInRole(Roles.LeTan);
+        if (req.PhieuId <= 0 || (selfCreate ? req.KyThuatVienId < 0 : req.KyThuatVienId <= 0)
             || string.IsNullOrWhiteSpace(req.MoTa) || req.MoTa.Length > 500)
             return BadRequest(ApiResponse<object>.ErrorResponse("Cần phiếu, kỹ thuật viên và mô tả công việc."));
         var actor = await NhanVienAuth.NhanVienIdAsync(db, User);
@@ -52,15 +67,36 @@ public sealed class CongViecSuaChuaController(RepairDbContext db) : ControllerBa
         var ticket = await db.PhieuSuaChuas.AsNoTracking().FirstOrDefaultAsync(x => x.Id == req.PhieuId);
         if (ticket == null || ticket.TrangThai is "DA_TRA" or "HUY" or "HOAN_THANH")
             return Conflict(ApiResponse<object>.ErrorResponse("Phiếu không còn nhận công việc mới."));
-        if (!await db.KyThuatViens.AsNoTracking().AnyAsync(x => x.NhanVienId == req.KyThuatVienId
+        if (selfCreate && ticket.KyThuatVienId != actor)
+            return StatusCode(StatusCodes.Status403Forbidden,
+                ApiResponse<object>.ErrorResponse("Bạn chỉ được ghi công việc trên phiếu mình phụ trách."));
+        if (selfCreate && req.KyThuatVienId > 0 && req.KyThuatVienId != actor)
+            return StatusCode(StatusCodes.Status403Forbidden,
+                ApiResponse<object>.ErrorResponse("Chỉ người điều phối được giao việc cho thợ khác."));
+        if (selfCreate && ticket.TrangThai is not ("DANG_SUA" or "CHO_LINH_KIEN"))
+            return Conflict(ApiResponse<object>.ErrorResponse("Hãy bắt đầu sửa sau khi khách duyệt báo giá trước khi ghi việc."));
+        if (selfCreate && await db.BaoGia.AsNoTracking().Where(x => x.PhieuId == req.PhieuId)
+            .OrderByDescending(x => x.PhienBan).ThenByDescending(x => x.Id)
+            .Select(x => x.TrangThai).FirstOrDefaultAsync() != "DA_DUYET")
+            return Conflict(ApiResponse<object>.ErrorResponse("Báo giá mới nhất chưa được khách đồng ý."));
+        var technicianId = selfCreate ? actor.Value : req.KyThuatVienId;
+        if (!await db.KyThuatViens.AsNoTracking().AnyAsync(x => x.NhanVienId == technicianId
             && x.NhanVien.DeletedAt == null && x.NhanVien.TaiKhoan.HoatDong))
             return BadRequest(ApiResponse<object>.ErrorResponse("Kỹ thuật viên không hoạt động."));
-        if (req.PhieuBaoHanhId.HasValue && !await db.PhieuBaoHanhs.AsNoTracking().AnyAsync(x =>
-            x.Id == req.PhieuBaoHanhId && (x.PhieuGocId == req.PhieuId || x.PhieuSuaBaoHanhId == req.PhieuId)))
+        var warrantyId = selfCreate
+            ? await db.PhieuBaoHanhs.AsNoTracking().Where(x => x.PhieuSuaBaoHanhId == req.PhieuId
+                && x.TrangThai != "TU_CHOI" && x.TrangThai != "DA_TRA")
+                .OrderByDescending(x => x.Id)
+                .Select(x => (long?)x.Id).FirstOrDefaultAsync()
+            : req.PhieuBaoHanhId;
+        if (selfCreate && req.PhieuBaoHanhId.HasValue && req.PhieuBaoHanhId != warrantyId)
+            return BadRequest(ApiResponse<object>.ErrorResponse("Hồ sơ bảo hành không thuộc phiếu sửa lại này."));
+        if (warrantyId.HasValue && !await db.PhieuBaoHanhs.AsNoTracking().AnyAsync(x =>
+            x.Id == warrantyId && (x.PhieuGocId == req.PhieuId || x.PhieuSuaBaoHanhId == req.PhieuId)))
             return BadRequest(ApiResponse<object>.ErrorResponse("Hồ sơ bảo hành không liên kết với phiếu sửa này."));
         var row = new CongViecSuaChua {
-            PhieuId = req.PhieuId, PhieuBaoHanhId = req.PhieuBaoHanhId,
-            MoTa = req.MoTa.Trim(), KyThuatVienId = req.KyThuatVienId,
+            PhieuId = req.PhieuId, PhieuBaoHanhId = warrantyId,
+            MoTa = req.MoTa.Trim(), KyThuatVienId = technicianId,
             TrangThai = "CHO_LAM", TaoBoiId = actor.Value, TaoLuc = DateTime.UtcNow
         };
         db.CongViecSuaChuas.Add(row);

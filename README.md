@@ -40,3 +40,8 @@ Các API chỉnh sửa danh mục V3, đặt lại mật khẩu qua Admin và ki
 Để nạp dữ liệu thử, chạy [database/DU_LIEU_MAU_V3.sql](database/DU_LIEU_MAU_V3.sql) bằng SSMS trên CSDL `QLSCTBDT_V3` sau khi áp dụng đủ migration. Script tạo các tài khoản `nguyenthimai`, `tranvanbinh`, `phamquocan`, `nguyenminhanh` (mật khẩu chung dành riêng cho Development: `Demo@123456`) và dữ liệu giả định cho các luồng tiếp nhận, báo giá, kho, thanh toán, lịch hẹn, bảo hành. Chạy lại sẽ không tạo trùng. Nếu CSDL đã được nạp bộ cũ mang tiền tố `[DEMO]`, dùng [script chuẩn hóa](database/CHUAN_HOA_DU_LIEU_V3_20261114.sql) sau khi sao lưu, thay vì nạp bộ mới thêm lần nữa.
 Nếu kết nối nhầm CSDL hoặc thiếu migration, ứng dụng dừng với thông báo chỉ rõ CSDL,
 SQL Server và thành phần còn thiếu thay vì phục vụ API rồi trả lỗi SQL 500.
+
+Trước nghiệm thu các luồng bảo hành lặp, công việc theo thợ, serial và đối soát,
+xem [quy trình kiểm soát ngày 29/11/2026](QUY_TRINH_NGHIEM_THU_20261129.md).
+Với CSDL đã có hồ sơ bảo hành lặp bị từ chối trước bản sửa này, sao lưu rồi chạy
+[script khép hồ sơ cũ](database/SUA_BAO_HANH_LAP_TU_CHOI_20261129.sql).

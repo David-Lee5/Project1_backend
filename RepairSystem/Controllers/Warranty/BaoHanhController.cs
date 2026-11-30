@@ -145,11 +145,19 @@ public class BaoHanhController(RepairDbContext db) : ControllerBase
             return Conflict(ApiResponse<object>.ErrorResponse("Hồ sơ không chờ duyệt bảo hành lặp lại."));
         if (approval.NguoiDeXuatId == actor)
             return Conflict(ApiResponse<object>.ErrorResponse("Người tiếp nhận không được tự duyệt hồ sơ của mình."));
+        var claim = await db.PhieuBaoHanhs.FirstAsync(x => x.Id == id);
+        if (claim.TrangThai != "TIEP_NHAN")
+            return Conflict(ApiResponse<object>.ErrorResponse("Hồ sơ đã bắt đầu xử lý; cần kiểm tra lại trước khi duyệt."));
         approval.TrangThai = req.QuyetDinh;
         approval.NguyenNhanSoBo = req.NguyenNhanSoBo.Trim();
         approval.LyDoQuyetDinh = req.LyDoQuyetDinh.Trim();
         approval.NguoiDuyetId = actor;
         approval.NgayDuyet = DateTime.UtcNow;
+        if (req.QuyetDinh == "TU_CHOI")
+        {
+            claim.TrangThai = "TU_CHOI";
+            claim.KetLuan = req.LyDoQuyetDinh.Trim();
+        }
         await db.SaveChangesAsync();
         await tx.CommitAsync();
         return Ok(ApiResponse<object>.SuccessResponse(new { approval.PhieuBaoHanhId, approval.TrangThai }));
@@ -182,9 +190,26 @@ public class BaoHanhController(RepairDbContext db) : ControllerBase
     [Authorize(Roles = Roles.Admin + "," + Roles.LeTan + "," + Roles.KyThuatVien)]
     public async Task<IActionResult> DoiTrangThaiKhach(long id, [FromBody] DoiTrangThaiBaoHanhRequest req)
     {
+        var actor = await NhanVienAuth.NhanVienIdAsync(db, User);
+        if (actor == null) return Unauthorized();
         await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
         var row = await db.PhieuBaoHanhs.FirstOrDefaultAsync(x => x.Id == id);
         if (row == null) return NotFound();
+        if (User.IsInRole(Roles.KyThuatVien) && !User.IsInRole(Roles.Admin)
+            && !User.IsInRole(Roles.LeTan))
+        {
+            if (req.TrangThai is "CHAP_NHAN" or "TU_CHOI" or "DA_TRA")
+                return StatusCode(StatusCodes.Status403Forbidden,
+                    ApiResponse<object>.ErrorResponse("Kỹ thuật viên không được quyết định hoặc bàn giao bảo hành."));
+            var assignedToTicket = row.PhieuSuaBaoHanhId.HasValue
+                && await db.PhieuSuaChuas.AsNoTracking().AnyAsync(x =>
+                    x.Id == row.PhieuSuaBaoHanhId && x.KyThuatVienId == actor);
+            var assignedToWork = await db.CongViecSuaChuas.AsNoTracking().AnyAsync(x =>
+                x.PhieuBaoHanhId == id && x.KyThuatVienId == actor && x.TrangThai != "HUY");
+            if (!assignedToTicket && !assignedToWork)
+                return StatusCode(StatusCodes.Status403Forbidden,
+                    ApiResponse<object>.ErrorResponse("Bạn không phụ trách hồ sơ bảo hành này."));
+        }
         var approval = await db.DuyetBaoHanhLaps.AsNoTracking()
             .FirstOrDefaultAsync(x => x.PhieuBaoHanhId == id);
         if (approval?.TrangThai is "CHO_DUYET" or "TU_CHOI")
