@@ -257,6 +257,9 @@ public sealed class CongViecSuaChuaController(RepairDbContext db) : ControllerBa
         if (row == null) return NotFound();
         if (row.CongDuyet == null || row.ChiTraLuc != null)
             return Conflict(ApiResponse<object>.ErrorResponse("Công chưa duyệt hoặc đã ghi chi trả."));
+        if (row.PhieuLuongId != null)
+            return Conflict(ApiResponse<object>.ErrorResponse(
+                $"Công việc này đã được gom vào phiếu lương #{row.PhieuLuongId}. Hãy chi trả qua bảng lương tháng để tránh chi trùng."));
         row.ChiTraLuc = DateTime.UtcNow;
         row.ChiTraBoiId = actor;
         row.PhuongThucChiTra = req.PhuongThuc;

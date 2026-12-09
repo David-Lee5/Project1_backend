@@ -12,6 +12,8 @@ internal static class DatabaseSchemaValidator
     private const string RulesMigrationFile = "database/BO_SUNG_QUY_TAC_KIEM_KE_20261108.sql";
     private const string WorkflowMigration = "V3_20261108_WORKFLOW";
     private const string WorkflowMigrationFile = "database/BO_SUNG_CONG_VIEC_THANH_LY_TAI_CHINH_20261108.sql";
+    private const string PayrollMigration = "V3_20261207_PAYROLL";
+    private const string PayrollMigrationFile = "database/BO_SUNG_QUAN_LY_LUONG_20261207.sql";
     private const string TableRenameFile = "database/DOI_TEN_BANG_BO_V3_20261111.sql";
 
     public static async Task ValidateAsync(string connectionString)
@@ -145,6 +147,26 @@ internal static class DatabaseSchemaValidator
         if ((int)(await command.ExecuteScalarAsync() ?? 0) != 1)
             throw new InvalidOperationException(
                 $"CSDL '{databaseName}' trên '{settings.DataSource}' đã ghi migration {WorkflowMigration} " +
+                "nhưng thiếu thành phần schema. Kiểm tra và khôi phục từ bản sao lưu.");
+
+        command.CommandText = "SELECT COUNT_BIG(*) FROM dbo.v3_schema_migration WHERE version = @version";
+        command.Parameters.Clear();
+        command.Parameters.AddWithValue("@version", PayrollMigration);
+        if ((long)(await command.ExecuteScalarAsync() ?? 0L) == 0)
+            throw new InvalidOperationException(
+                $"CSDL '{databaseName}' trên '{settings.DataSource}' thiếu migration {PayrollMigration}. " +
+                $"Dừng backend, sao lưu CSDL, chạy {PayrollMigrationFile} trên đúng CSDL rồi khởi động lại.");
+        command.Parameters.Clear();
+        command.CommandText = """
+            SELECT CASE WHEN OBJECT_ID(N'dbo.cau_hinh_luong_nhan_vien', N'U') IS NOT NULL
+                AND OBJECT_ID(N'dbo.ky_luong', N'U') IS NOT NULL
+                AND OBJECT_ID(N'dbo.phieu_luong', N'U') IS NOT NULL
+                AND COL_LENGTH(N'dbo.cong_viec_sua_chua', N'phieu_luong_id') IS NOT NULL
+                THEN 1 ELSE 0 END
+            """;
+        if ((int)(await command.ExecuteScalarAsync() ?? 0) != 1)
+            throw new InvalidOperationException(
+                $"CSDL '{databaseName}' trên '{settings.DataSource}' đã ghi migration {PayrollMigration} " +
                 "nhưng thiếu thành phần schema. Kiểm tra và khôi phục từ bản sao lưu.");
         command.CommandText = """
             SELECT COUNT_BIG(*)
