@@ -23,6 +23,7 @@ public sealed class CongViecSuaChua
     public long? ChiTraBoiId { get; set; }
     public string? MaThamChieuChiTra { get; set; }
     public string? PhuongThucChiTra { get; set; }
+    public long? PhieuLuongId { get; set; }
     public List<CongViecVatTu> VatTu { get; set; } = [];
 }
 

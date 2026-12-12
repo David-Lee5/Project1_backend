@@ -22,6 +22,9 @@ public partial class RepairDbContext
     public DbSet<HoaDonDauVao> HoaDonDauVaos => Set<HoaDonDauVao>();
     public DbSet<HoaDonDienTu> HoaDonDienTus => Set<HoaDonDienTu>();
     public DbSet<DieuChinhHoaDon> DieuChinhHoaDons => Set<DieuChinhHoaDon>();
+    public DbSet<CauHinhLuongNhanVien> CauHinhLuongNhanViens => Set<CauHinhLuongNhanVien>();
+    public DbSet<KyLuong> KyLuongs => Set<KyLuong>();
+    public DbSet<PhieuLuong> PhieuLuongs => Set<PhieuLuong>();
 
     partial void OnModelCreatingPartial(ModelBuilder modelBuilder)
     {
@@ -161,6 +164,7 @@ public partial class RepairDbContext
             e.Property(x => x.ChiTraBoiId).HasColumnName("chi_tra_boi_id");
             e.Property(x => x.MaThamChieuChiTra).HasColumnName("ma_tham_chieu_chi_tra").HasMaxLength(100);
             e.Property(x => x.PhuongThucChiTra).HasColumnName("phuong_thuc_chi_tra").HasMaxLength(20).IsUnicode(false);
+            e.Property(x => x.PhieuLuongId).HasColumnName("phieu_luong_id");
             e.HasMany(x => x.VatTu).WithOne().HasForeignKey(x => x.CongViecId);
         });
         modelBuilder.Entity<CongViecVatTu>(e =>
@@ -299,5 +303,75 @@ public partial class RepairDbContext
         });
         modelBuilder.Entity<BaoGium>(e =>
             e.Property(x => x.KhachHangPhanHoiId).HasColumnName("khach_hang_phan_hoi_id"));
+
+        modelBuilder.Entity<CauHinhLuongNhanVien>(e =>
+        {
+            e.ToTable("cau_hinh_luong_nhan_vien");
+            e.HasKey(x => x.NhanVienId);
+            e.Property(x => x.NhanVienId).HasColumnName("nhan_vien_id").ValueGeneratedNever();
+            e.Property(x => x.LuongCoBan).HasColumnName("luong_co_ban").HasPrecision(14, 2);
+            e.Property(x => x.PhuCapChucVu).HasColumnName("phu_cap_chuc_vu").HasPrecision(14, 2);
+            e.Property(x => x.PhuCapKhac).HasColumnName("phu_cap_khac").HasPrecision(14, 2);
+            e.Property(x => x.NgayCongChuan).HasColumnName("ngay_cong_chuan").HasPrecision(5, 2);
+            e.Property(x => x.CoDongBaoHiem).HasColumnName("co_dong_bao_hiem");
+            e.Property(x => x.MucLuongDongBh).HasColumnName("muc_luong_dong_bh").HasPrecision(14, 2);
+            e.Property(x => x.TuTinhThueTncn).HasColumnName("tu_tinh_thue_tncn");
+            e.Property(x => x.SoNguoiPhuThuoc).HasColumnName("so_nguoi_phu_thuoc");
+            e.Property(x => x.SoTaiKhoan).HasColumnName("so_tai_khoan").HasMaxLength(50).IsUnicode(false);
+            e.Property(x => x.TenNganHang).HasColumnName("ten_ngan_hang").HasMaxLength(150);
+            e.Property(x => x.GhiChu).HasColumnName("ghi_chu").HasMaxLength(500);
+            e.Property(x => x.NguoiCapNhatId).HasColumnName("nguoi_cap_nhat_id");
+            e.Property(x => x.CapNhatLuc).HasColumnName("cap_nhat_luc").HasConversion(utcDateTime);
+        });
+
+        modelBuilder.Entity<KyLuong>(e =>
+        {
+            e.ToTable("ky_luong");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.Thang, x.Nam }).IsUnique();
+            e.Property(x => x.Id).HasColumnName("id");
+            e.Property(x => x.Thang).HasColumnName("thang");
+            e.Property(x => x.Nam).HasColumnName("nam");
+            e.Property(x => x.TrangThai).HasColumnName("trang_thai").HasMaxLength(20).IsUnicode(false);
+            e.Property(x => x.TongQuyLuong).HasColumnName("tong_quy_luong").HasPrecision(16, 2);
+            e.Property(x => x.NguoiTaoId).HasColumnName("nguoi_tao_id");
+            e.Property(x => x.TaoLuc).HasColumnName("tao_luc").HasConversion(utcDateTime);
+            e.Property(x => x.NguoiDuyetId).HasColumnName("nguoi_duyet_id");
+            e.Property(x => x.DuyetLuc).HasColumnName("duyet_luc").HasConversion(utcDateTime);
+            e.Property(x => x.GhiChu).HasColumnName("ghi_chu").HasMaxLength(500);
+            e.HasMany(x => x.PhieuLuongs).WithOne().HasForeignKey(x => x.KyLuongId);
+        });
+
+        modelBuilder.Entity<PhieuLuong>(e =>
+        {
+            e.ToTable("phieu_luong");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.KyLuongId, x.NhanVienId }).IsUnique();
+            e.Property(x => x.Id).HasColumnName("id");
+            e.Property(x => x.KyLuongId).HasColumnName("ky_luong_id");
+            e.Property(x => x.NhanVienId).HasColumnName("nhan_vien_id");
+            e.Property(x => x.ChucVuSnapshot).HasColumnName("chuc_vu_snapshot").HasMaxLength(20).IsUnicode(false);
+            e.Property(x => x.NgayCongChuan).HasColumnName("ngay_cong_chuan").HasPrecision(5, 2);
+            e.Property(x => x.NgayCongThucTe).HasColumnName("ngay_cong_thuc_te").HasPrecision(5, 2);
+            e.Property(x => x.LuongCoBan).HasColumnName("luong_co_ban").HasPrecision(14, 2);
+            e.Property(x => x.LuongTheoNgayCong).HasColumnName("luong_theo_ngay_cong").HasPrecision(14, 2);
+            e.Property(x => x.PhuCapChucVu).HasColumnName("phu_cap_chuc_vu").HasPrecision(14, 2);
+            e.Property(x => x.PhuCapKhac).HasColumnName("phu_cap_khac").HasPrecision(14, 2);
+            e.Property(x => x.TienCongSuaChua).HasColumnName("tien_cong_sua_chua").HasPrecision(14, 2);
+            e.Property(x => x.SoViecSuaChua).HasColumnName("so_viec_sua_chua");
+            e.Property(x => x.Thuong).HasColumnName("thuong").HasPrecision(14, 2);
+            e.Property(x => x.KhauTruBaoHiem).HasColumnName("khau_tru_bao_hiem").HasPrecision(14, 2);
+            e.Property(x => x.ThueTncn).HasColumnName("thue_tncn").HasPrecision(14, 2);
+            e.Property(x => x.PhatKhauTru).HasColumnName("phat_khau_tru").HasPrecision(14, 2);
+            e.Property(x => x.TamUng).HasColumnName("tam_ung").HasPrecision(14, 2);
+            e.Property(x => x.ThucLinh).HasColumnName("thuc_linh").HasPrecision(14, 2);
+            e.Property(x => x.TrangThaiChiTra).HasColumnName("trang_thai_chi_tra").HasMaxLength(20).IsUnicode(false);
+            e.Property(x => x.PhuongThucChiTra).HasColumnName("phuong_thuc_chi_tra").HasMaxLength(20).IsUnicode(false);
+            e.Property(x => x.MaThamChieuChiTra).HasColumnName("ma_tham_chieu_chi_tra").HasMaxLength(100);
+            e.Property(x => x.ChiTraLuc).HasColumnName("chi_tra_luc").HasConversion(utcDateTime);
+            e.Property(x => x.ChiTraBoiId).HasColumnName("chi_tra_boi_id");
+            e.Property(x => x.GhiChu).HasColumnName("ghi_chu").HasMaxLength(500);
+            e.Property(x => x.CapNhatLuc).HasColumnName("cap_nhat_luc").HasConversion(utcDateTime);
+        });
     }
 }
